@@ -112,7 +112,7 @@ This is too big for one change. Proposed order, each step shippable on its own:
 1. Shared track furniture, level crossings, horizon depth in the hall. These are visual only, with no architecture change. _Level crossings and horizon done (2026-11-06). The shared track module moves to step 2, where the line becomes its second user._
 2. Window frame, sway, near-ground blur and braking on the 2026 line. _Done (2026-11-09): the page's existing `.window` frame gained a sill and a seat back; Line adds roll, speed hum, rail-joint knocks and a forward lean when braking; `Cabin.tsx` smears the near ballast while running. Still open: making the line's stations the hall's platform model (shared track module), left for when the persistent world (step 4) puts both in one scene._
 3. The loading fixes from [loading.md](loading.md).
-4. The persistent world: `ClientRouter`, `World` island, scripts moved to router events, deep links.
+4. The persistent world: `ClientRouter`, `World` island, scripts moved to router events, deep links. _Done (2026-11-10). Two changes from the design above: the browser's view transitions are off (the router swaps at once; snapshotting the full-screen canvas timed out), and opening an entry is a router navigation served from the page already loaded. The hall's departure still waits 1.8 s, then navigates; boarding is step 5._
 5. Boarding, the ride and the tunnel; preloading the year from the hall.
 
 ## Owner answers (2026-11-06)

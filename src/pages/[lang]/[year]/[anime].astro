@@ -3,6 +3,7 @@ import YearLine from "../../../components/YearLine.astro";
 import Base from "../../../layouts/Base.astro";
 import { getAnimeOfYear } from "../../../lib/anime";
 import { LANGS } from "../../../lib/i18n";
+import { lineStops } from "../../../lib/line";
 import { getYear, years } from "../../../years";
 
 // Same line as the year page, opened at this station: real URL for previews and SEO.
@@ -33,6 +34,7 @@ const description = anime.text?.entry.data.pitch ?? config.tagline[lang];
 	description={description}
 	path={`${anime.year}/${anime.slug}/`}
 	theme={config.theme}
+	world={{ kind: "line", year: anime.year, stops: lineStops(line, lang) }}
 >
 	<YearLine lang={lang} year={anime.year} config={config} anime={line} open={anime.slug} />
 </Base>

@@ -12,16 +12,19 @@ const { lang } = Astro.props as { lang: Lang };
 
 <script>
 	const root = document.documentElement;
-	for (const input of document.querySelectorAll<HTMLInputElement>("[data-spoiler-toggle]")) {
-		input.checked = root.dataset.spoilers === "shown";
-		input.addEventListener("change", () => {
-			if (input.checked) root.dataset.spoilers = "shown";
-			else delete root.dataset.spoilers;
-			try {
-				localStorage.setItem("spoilers", input.checked ? "shown" : "hidden");
-			} catch {}
-		});
-	}
+	// Every page the router brings in has its own.
+	document.addEventListener("astro:page-load", () => {
+		for (const input of document.querySelectorAll<HTMLInputElement>("[data-spoiler-toggle]")) {
+			input.checked = root.dataset.spoilers === "shown";
+			input.addEventListener("change", () => {
+				if (input.checked) root.dataset.spoilers = "shown";
+				else delete root.dataset.spoilers;
+				try {
+					localStorage.setItem("spoilers", input.checked ? "shown" : "hidden");
+				} catch {}
+			});
+		}
+	});
 </script>
 
 <style>

@@ -31,3 +31,9 @@ export function reportProgress(next = fraction) {
 	fraction = Math.max(fraction, Math.min(1, next));
 	dispatchEvent(new CustomEvent("scene:progress", { detail: fraction }));
 }
+
+/** A new scene starts loading (first page, or a navigation to another scene): progress starts over. */
+export function startLoading() {
+	fraction = 0;
+	dispatchEvent(new Event("scene:start"));
+}

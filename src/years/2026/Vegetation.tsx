@@ -1,7 +1,9 @@
+import { useThree } from "@react-three/fiber";
 import { useEffect, useMemo, useState } from "react";
 import {
 	BufferAttribute,
 	Color,
+	DefaultLoadingManager,
 	DoubleSide,
 	InstancedBufferAttribute,
 	InstancedBufferGeometry,
@@ -17,6 +19,12 @@ import {
 	TextureLoader,
 	Vector3,
 } from "three";
+import {
+	plantCards,
+	texturesLoaded,
+	treeCard,
+	treeParts,
+} from "../../components/cards";
 import { gltfLoader } from "../../components/loading";
 import type { Stop } from "../types";
 import { type Placement, scatterVegetation } from "./scatter";
@@ -30,8 +38,11 @@ import {
 	WATER_Y,
 } from "./terrain";
 
+const phone = () => matchMedia("(pointer: coarse)").matches;
 /** Phones get half the vegetation. */
-const density = () => (matchMedia("(pointer: coarse)").matches ? 0.5 : 1);
+const density = () => (phone() ? 0.5 : 1);
+/** Trees deeper than this behind the track are drawn as cards (components/cards.ts); phones switch sooner. */
+const cardDepth = () => (phone() ? 30 : 45);
 
 /** Which bark and leaf textures each generated species uses (public/textures/2026/trees/). */
 const OAK = { bark: "oak", leaf: "oak" };
@@ -122,6 +133,7 @@ export function leafMaterial(leaf: string, tint: string) {
  * one InstancedMesh per part, model, season and stretch of line.
  */
 export function Forest({ stops, length }: { stops: Stop[]; length: number }) {
+	const renderer = useThree((state) => state.gl);
 	const [meshes, setMeshes] = useState<InstancedMesh[]>([]);
 
 	useEffect(() => {
@@ -130,14 +142,19 @@ export function Forest({ stops, length }: { stops: Stop[]; length: number }) {
 		// done, so the leaf and bark textures queued here keep the scene's "fully loaded" signal waiting.
 		gltfLoader().load(
 			"/models/2026/trees.glb",
-			(gltf) => {
+			async (gltf) => {
 				if (cancelled) return;
+				// The cards are photographed once the textures are in: the scene stays loading until then.
+				DefaultLoadingManager.itemStart("tree cards");
+				const far = TRACK_EDGE_Z - cardDepth();
 				const groups = new Map<string, Placement[]>();
 				for (const placement of scatterVegetation(stops, length, density())) {
 					// Chunks along the line keep each InstancedMesh local, so off-screen ones are culled.
-					const key = `${placement.season}:${placement.name}:${Math.floor(placement.x / 240)}`;
+					const card = placement.z < far ? ":card" : "";
+					const key = `${placement.season}:${placement.name}:${Math.floor(placement.x / 240)}${card}`;
 					groups.set(key, [...(groups.get(key) ?? []), placement]);
 				}
+				const cards = new Map<string, ReturnType<typeof treeCard>>();
 
 				const built: InstancedMesh[] = [];
 				const matrix = new Matrix4();
@@ -147,8 +164,7 @@ export function Forest({ stops, length }: { stops: Stop[]; length: number }) {
 				const up = new Vector3(0, 1, 0);
 				gltf.scene.updateMatrixWorld(true);
 
-				for (const [key, items] of groups) {
-					const [season, name] = key.split(":") as [string, string, string];
+				const partsOf = (season: string, name: string) => {
 					const species = name.replace(/_\d+$/, "");
 					const { bark, leaf } = SPECIES[species] ?? OAK;
 					const tint = FOLIAGE[season]?.[species.replace("_large", "")];
@@ -156,6 +172,50 @@ export function Forest({ stops, length }: { stops: Stop[]; length: number }) {
 						["branches", barkMaterial(bark)],
 						["leaves", tint ? leafMaterial(leaf, tint) : undefined],
 					];
+					return parts;
+				};
+				await texturesLoaded(
+					[
+						...new Set(
+							[...groups.keys()].map((key) =>
+								key.split(":").slice(0, 2).join(":"),
+							),
+						),
+					].flatMap((key) => {
+						const [season, name] = key.split(":") as [string, string];
+						return partsOf(season, name).flatMap(([, m]) => (m ? [m] : []));
+					}),
+				);
+				if (cancelled) return DefaultLoadingManager.itemEnd("tree cards");
+				for (const [key, items] of groups) {
+					const [season, name, , card] = key.split(":") as [
+						string,
+						string,
+						string,
+						string?,
+					];
+					const parts = partsOf(season, name);
+					if (card) {
+						const id = `${season}:${name}`;
+						let made = cards.get(id);
+						if (!made) {
+							made = treeCard(renderer, treeParts(gltf.scene, name, parts));
+							cards.set(id, made);
+						}
+						built.push(
+							plantCards(
+								made,
+								items.map((p) =>
+									new Matrix4().compose(
+										position.set(p.x, p.y, p.z),
+										rotation.setFromAxisAngle(up, p.rotation),
+										scale.setScalar(p.scale),
+									),
+								),
+							),
+						);
+						continue;
+					}
 					for (const [part, partMaterial] of parts) {
 						const node = gltf.scene.getObjectByName(`${name}_${part}`);
 						if (!(node instanceof Mesh) || !partMaterial) continue;
@@ -181,6 +241,7 @@ export function Forest({ stops, length }: { stops: Stop[]; length: number }) {
 					}
 				}
 				setMeshes(built);
+				DefaultLoadingManager.itemEnd("tree cards");
 			},
 			undefined,
 			(error) => console.warn("Vegetation failed to load", error),
@@ -188,7 +249,7 @@ export function Forest({ stops, length }: { stops: Stop[]; length: number }) {
 		return () => {
 			cancelled = true;
 		};
-	}, [stops, length]);
+	}, [stops, length, renderer]);
 
 	return (
 		<>

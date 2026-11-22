@@ -1,6 +1,6 @@
 import { type ComponentType, useCallback, useEffect, useState } from "react";
 import type { SceneProps, Stop } from "../years/types";
-import { reportProgress } from "./loading";
+import { reportProgress, startLoading } from "./loading";
 
 // Each year's scene is its own lazy chunk: a 2026 visitor never downloads 2027's.
 const scenes = import.meta.glob<{ default: ComponentType<SceneProps> }>(
@@ -8,8 +8,8 @@ const scenes = import.meta.glob<{ default: ComponentType<SceneProps> }>(
 );
 
 /**
- * Mounts the year's 3D layer. The page already chose 3D or 2D before rendering (inline script in
- * YearLine), so there is no flash: this only falls back to 2D if the scene cannot load after all.
+ * The year's line inside the world's canvas (World.tsx). The visit already chose 3D or 2D before the
+ * first paint (Base), so there is no flash: this only falls back to 2D if the scene cannot load after all.
  */
 export default function YearScene({
 	year,
@@ -21,8 +21,8 @@ export default function YearScene({
 	const [Scene, setScene] = useState<ComponentType<SceneProps>>();
 
 	useEffect(() => {
+		startLoading();
 		const root = document.documentElement;
-		if (!root.classList.contains("has-3d")) return;
 		const fallBack = () => root.classList.remove("has-3d", "scene-loading");
 		const load = scenes[`../years/${year}/Scene.tsx`];
 		if (!load) return fallBack();

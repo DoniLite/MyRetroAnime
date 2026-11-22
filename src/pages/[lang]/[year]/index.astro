@@ -3,6 +3,7 @@ import YearLine from "../../../components/YearLine.astro";
 import Base from "../../../layouts/Base.astro";
 import { getAnimeOfYear } from "../../../lib/anime";
 import { LANGS, type Lang } from "../../../lib/i18n";
+import { lineStops } from "../../../lib/line";
 import { getYear, years } from "../../../years";
 
 export function getStaticPaths() {
@@ -23,6 +24,7 @@ const anime = await getAnimeOfYear(year, lang);
 	description={config.tagline[lang]}
 	path={`${year}/`}
 	theme={config.theme}
+	world={{ kind: "line", year: year, stops: lineStops(anime, lang) }}
 >
 	<YearLine lang={lang} year={year} config={config} anime={anime} />
 </Base>

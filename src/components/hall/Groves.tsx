@@ -1,16 +1,16 @@
 // biome-ignore-all lint/a11y/noStaticElementInteractions: three.js objects, not DOM; the page's HTML links give keyboard access.
-import { type ThreeEvent, useFrame } from "@react-three/fiber";
-import { useEffect, useMemo, useState } from "react";
+import { type ThreeEvent, useFrame, useThree } from "@react-three/fiber";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
 	AdditiveBlending,
 	BufferAttribute,
 	BufferGeometry,
 	CanvasTexture,
 	Color,
+	DefaultLoadingManager,
 	DoubleSide,
 	InstancedMesh,
 	Matrix4,
-	Mesh,
 	MeshStandardMaterial,
 	ShaderMaterial,
 	SRGBColorSpace,
@@ -18,6 +18,8 @@ import {
 } from "three";
 import type { Season } from "../../lib/seasons";
 import { barkMaterial, leafMaterial } from "../../years/2026/Vegetation";
+import { Batched } from "../Batched";
+import { lodTrees, texturesLoaded, treeCard, treeParts } from "../cards";
 import { gltfLoader } from "../loading";
 import {
 	CLEARING_START,
@@ -161,20 +163,23 @@ function Grove({
 	return (
 		<>
 			<Sando at={at} length={length} heading={heading} />
-			<group position={gate} rotation-y={heading(0)} {...pointer}>
-				<Torii snow={grove.season === "winter"} />
-			</group>
-			<group position={at(1.06)} rotation-y={heading(1) + Math.PI}>
-				<Hokora snow={grove.season === "winter"} />
-			</group>
-			{/* Small stone lanterns at both ends of the approach, so even a one-anime season feels tended. */}
-			{[2 / length, 1 - 3 / length].flatMap((t) =>
-				[-2.2, 2.2].map((offset) => (
-					<group key={`${t}${offset}`} position={at(t, offset)}>
-						<StoneLantern />
-					</group>
-				)),
-			)}
+			{/* The shrine's pieces drawn in a few draw calls; the torii stays clickable. */}
+			<Batched>
+				<group position={gate} rotation-y={heading(0)} {...pointer}>
+					<Torii snow={grove.season === "winter"} />
+				</group>
+				<group position={at(1.06)} rotation-y={heading(1) + Math.PI}>
+					<Hokora snow={grove.season === "winter"} />
+				</group>
+				{/* Small stone lanterns at both ends of the approach, so even a one-anime season feels tended. */}
+				{[2 / length, 1 - 3 / length].flatMap((t) =>
+					[-2.2, 2.2].map((offset) => (
+						<group key={`${t}${offset}`} position={at(t, offset)}>
+							<StoneLantern />
+						</group>
+					)),
+				)}
+			</Batched>
 			<PropField
 				index={index}
 				season={grove.season}
@@ -375,13 +380,24 @@ const wood = { color: "#7a5236", roughness: 0.9 } as const;
 
 /** The trees of every grove: a half ring behind each one, its front left open toward the visitor. */
 function GroveTrees({ seasons }: { seasons: HallSeason[] }) {
+	const renderer = useThree((state) => state.gl);
+	const camera = useThree((state) => state.camera);
 	const [meshes, setMeshes] = useState<InstancedMesh[]>([]);
+	// Full trees near the camera, cards beyond (components/cards.ts), following it along the dive.
+	const updates = useRef<((at: Vector3) => void)[]>([]);
+	useFrame(() => {
+		for (const update of updates.current) update(camera.position);
+	});
 	useEffect(() => {
-		gltfLoader().load("/models/2026/trees.glb", (gltf) => {
+		let cancelled = false;
+		gltfLoader().load("/models/2026/trees.glb", async (gltf) => {
+			// The cards are photographed once the textures are in: the scene stays loading until then.
+			DefaultLoadingManager.itemStart("grove cards");
 			gltf.scene.updateMatrixWorld(true);
 			const built: InstancedMesh[] = [];
 			const m = new Matrix4();
 			const groves = seasons.slice(0, 4);
+			const detail = matchMedia("(pointer: coarse)").matches ? 45 : 70;
 			// Every tree and bush to plant, keyed by season and model.
 			const spots = new Map<string, Matrix4[]>();
 			const plant = (
@@ -392,6 +408,8 @@ function GroveTrees({ seasons }: { seasons: HallSeason[] }) {
 				size: number,
 				turn: number,
 			) => {
+				// Full trees grouped by 120 m of valley, so groups out of view are culled; far ones become
+				// cards, one group each for the whole valley (four triangles a tree: culling would not pay).
 				const key = `${season}:${name}`;
 				m.makeRotationY(turn)
 					.scale(new Vector3(size, size, size))
@@ -504,33 +522,43 @@ function GroveTrees({ seasons }: { seasons: HallSeason[] }) {
 				plant(season, name, x, z, size, turn);
 			}
 
-			for (const [key, items] of spots) {
-				const [season, name] = key.split(":") as [Kind, string];
+			const partsOf = (season: Kind, name: string) => {
 				const kind = kindOf(season);
 				const bush = name.startsWith("bush");
 				// Winter bushes stay bare like the deciduous trees; others take the season's tint.
 				const tint = bush && season === "winter" ? undefined : kind.tint;
-				const parts = [
+				return [
 					["branches", barkMaterial(bush ? "oak" : kind.bark)],
 					[
 						"leaves",
 						tint ? leafMaterial(bush ? "oak" : kind.leaf, tint) : undefined,
 					],
-				] as const;
-				for (const [part, material] of parts) {
-					const node = gltf.scene.getObjectByName(`${name}_${part}`);
-					if (!(node instanceof Mesh) || !material) continue;
-					const mesh = new InstancedMesh(node.geometry, material, items.length);
-					items.forEach((spot, k) => {
-						mesh.setMatrixAt(k, spot.clone().multiply(node.matrixWorld));
-					});
-					mesh.computeBoundingSphere();
-					built.push(mesh);
-				}
-			}
+				] as [string, MeshStandardMaterial | undefined][];
+			};
+			const keys = [...spots.keys()].map(
+				(key) => key.split(":") as [Kind, string, string, string],
+			);
+			await texturesLoaded(
+				keys.flatMap(([season, name]) =>
+					partsOf(season, name).flatMap(([, m]) => (m ? [m] : [])),
+				),
+			);
+			if (cancelled) return DefaultLoadingManager.itemEnd("grove cards");
+			const lods = [...spots].map(([key, items]) => {
+				const [season, name] = key.split(":") as [Kind, string];
+				const parts = treeParts(gltf.scene, name, partsOf(season, name));
+				return lodTrees(parts, treeCard(renderer, parts), items, detail);
+			});
+			for (const lod of lods) lod.update(camera.position);
+			updates.current = lods.map((lod) => lod.update);
+			built.push(...lods.flatMap((lod) => lod.meshes));
 			setMeshes(built);
+			DefaultLoadingManager.itemEnd("grove cards");
 		});
-	}, [seasons]);
+		return () => {
+			cancelled = true;
+		};
+	}, [seasons, renderer, camera]);
 	return (
 		<>
 			{meshes.map((mesh) => (

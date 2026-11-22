@@ -1,5 +1,5 @@
-import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useFrame, useThree } from "@react-three/fiber";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
 	AdditiveBlending,
 	Box3,
@@ -11,7 +11,6 @@ import {
 	type Group,
 	InstancedMesh,
 	Matrix4,
-	Mesh,
 	MeshStandardMaterial,
 	type Object3D,
 	PerspectiveCamera,
@@ -26,7 +25,9 @@ import { PALETTES } from "../../years/2026/palette";
 import { terrainFragment, terrainVertex } from "../../years/2026/shaders";
 import { fbm, smoothstep } from "../../years/2026/terrain";
 import { barkMaterial, leafMaterial } from "../../years/2026/Vegetation";
-import { gltfLoader, reportProgress } from "../loading";
+import { Batched } from "../Batched";
+import { lodTrees, texturesLoaded, treeCard, treeParts } from "../cards";
+import { gltfLoader, reportProgress, startLoading } from "../loading";
 import { Crossing } from "./Crossing";
 import { Groves, type HallSeason } from "./Groves";
 import { Horizon } from "./Horizon";
@@ -62,6 +63,7 @@ const trainZ = () => TRAIN.z - trainRun(journey.eased);
 /** One level crossing per pair of groves; the platform opens for each. */
 const CROSSINGS = [0, 1].map(crossingZ);
 
+/** The hall, inside the world's canvas (World.tsx): it frames the camera, loads, then fades in. */
 export default function HallScene({
 	seasons,
 	lineUrl,
@@ -69,12 +71,20 @@ export default function HallScene({
 	seasons: HallSeason[];
 	lineUrl: string;
 }) {
+	const camera = useThree((state) => state.camera);
 	const [loaded, setLoaded] = useState(false);
-	const [canvasReady, setCanvasReady] = useState(false);
 
-	useEffect(() => {
-		// The scene's code has arrived: the watchdog now waits on its assets.
-		reportProgress(0);
+	// Layout effects: they run before any child starts a load, and the previous scene's cleanup runs first.
+	useLayoutEffect(() => {
+		if (camera instanceof PerspectiveCamera) {
+			camera.far = 2400;
+			camera.updateProjectionMatrix();
+		}
+		camera.position.fromArray(cameraStage(0).position);
+	}, [camera]);
+
+	useLayoutEffect(() => {
+		startLoading();
 		// A file that fails means a broken valley: show the 2D hall rather than reveal it half-built.
 		let failed = false;
 		DefaultLoadingManager.onError = () => {
@@ -94,33 +104,16 @@ export default function HallScene({
 	}, []);
 
 	useEffect(() => {
-		if (!loaded || !canvasReady) return;
+		if (!loaded) return;
 		// Two frames: shaders compiled and textures uploaded before the hall fades in.
 		requestAnimationFrame(() =>
 			requestAnimationFrame(() =>
 				document.documentElement.classList.remove("scene-loading"),
 			),
 		);
-	}, [loaded, canvasReady]);
+	}, [loaded]);
 
-	return (
-		<Canvas
-			dpr={[1, 1.5]}
-			camera={{
-				fov: 52,
-				position: [...cameraStage(0).position],
-				near: 0.1,
-				far: 2400,
-			}}
-			// Pointer events on: the groves and their props are clickable.
-			style={{ position: "fixed", inset: 0, zIndex: 0 }}
-			className="scene-canvas"
-			onCreated={() => setCanvasReady(true)}
-			aria-hidden
-		>
-			<Hall seasons={seasons} lineUrl={lineUrl} />
-		</Canvas>
-	);
+	return <Hall seasons={seasons} lineUrl={lineUrl} />;
 }
 
 function Hall({
@@ -366,12 +359,23 @@ function Terrain({ seasons }: { seasons: Season[] }) {
 
 /** Evergreen forests on the lower slopes, far enough away to read as texture through the haze. */
 function Forest() {
+	const renderer = useThree((state) => state.gl);
+	const camera = useThree((state) => state.camera);
 	const [meshes, setMeshes] = useState<InstancedMesh[]>([]);
+	// Full trees near the camera, cards beyond (components/cards.ts), following it along the dive.
+	const updates = useRef<((at: Vector3) => void)[]>([]);
+	useFrame(() => {
+		for (const update of updates.current) update(camera.position);
+	});
 	useEffect(() => {
-		gltfLoader().load("/models/2026/trees.glb", (gltf) => {
+		let cancelled = false;
+		gltfLoader().load("/models/2026/trees.glb", async (gltf) => {
+			// The cards are photographed once the textures are in: the scene stays loading until then.
+			DefaultLoadingManager.itemStart("forest cards");
 			gltf.scene.updateMatrixWorld(true);
 			const names = ["pine_1", "pine_2", "pine_large_1"];
-			const spots: Matrix4[][] = names.map(() => []);
+			const detail = matchMedia("(pointer: coarse)").matches ? 45 : 70;
+			const spots = new Map<string, Matrix4[]>();
 			let seed = 11;
 			const rand = () => {
 				seed = (seed * 16807) % 2147483647;
@@ -408,28 +412,30 @@ function Forest() {
 				m.makeRotationY(rand() * Math.PI * 2)
 					.scale(new Vector3(size, size, size))
 					.setPosition(x, y - 0.2, z);
-				spots[Math.floor(rand() * names.length)]?.push(m.clone());
+				const name = names[Math.floor(rand() * names.length)] as string;
+				spots.set(name, [...(spots.get(name) ?? []), m.clone()]);
 			}
 			const built: InstancedMesh[] = [];
-			names.forEach((name, i) => {
-				const items = spots[i] ?? [];
-				for (const [part, material] of [
-					["branches", barkMaterial("pine")],
-					["leaves", leafMaterial("pine", "#4f6f4a")],
-				] as const) {
-					const node = gltf.scene.getObjectByName(`${name}_${part}`);
-					if (!(node instanceof Mesh) || items.length === 0) continue;
-					const mesh = new InstancedMesh(node.geometry, material, items.length);
-					items.forEach((spot, k) => {
-						mesh.setMatrixAt(k, spot.clone().multiply(node.matrixWorld));
-					});
-					mesh.computeBoundingSphere();
-					built.push(mesh);
-				}
+			const parts: [string, MeshStandardMaterial][] = [
+				["branches", barkMaterial("pine")],
+				["leaves", leafMaterial("pine", "#4f6f4a")],
+			];
+			await texturesLoaded(parts.map(([, material]) => material));
+			if (cancelled) return DefaultLoadingManager.itemEnd("forest cards");
+			const lods = [...spots].map(([name, items]) => {
+				const model = treeParts(gltf.scene, name, parts);
+				return lodTrees(model, treeCard(renderer, model), items, detail);
 			});
+			for (const lod of lods) lod.update(camera.position);
+			updates.current = lods.map((lod) => lod.update);
+			built.push(...lods.flatMap((lod) => lod.meshes));
 			setMeshes(built);
+			DefaultLoadingManager.itemEnd("forest cards");
 		});
-	}, []);
+		return () => {
+			cancelled = true;
+		};
+	}, [renderer, camera]);
 	return (
 		<>
 			{meshes.map((mesh) => (
@@ -596,13 +602,15 @@ function Platform() {
 					</mesh>
 				)),
 			)}
-			{lamps.map((z, index) => (
-				<Lamp
-					key={z}
-					position={[left + 1.2, PLATFORM.top, z]}
-					light={index < 3}
-				/>
-			))}
+			<Batched>
+				{lamps.map((z, index) => (
+					<Lamp
+						key={z}
+						position={[left + 1.2, PLATFORM.top, z]}
+						light={index < 3}
+					/>
+				))}
+			</Batched>
 		</group>
 	);
 }

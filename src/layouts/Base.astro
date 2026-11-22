@@ -1,7 +1,9 @@
 ---
+import { ClientRouter } from "astro:transitions";
 import "../styles/global.css";
 import LoadingTrain from "../components/LoadingTrain.astro";
 import SpoilerToggle from "../components/SpoilerToggle.astro";
+import World, { type WorldScene } from "../components/World";
 import { LANGS, type Lang, ui } from "../lib/i18n";
 
 interface Props {
@@ -11,9 +13,13 @@ interface Props {
 	/** Path after the language prefix, e.g. "2026/" or "2026/frieren/". */
 	path: string;
 	theme?: Record<string, string>;
+	/** What the page shows in 3D, behind its HTML. */
+	world: WorldScene;
 }
 
-const { lang, title, description, path, theme } = Astro.props;
+const { lang, title, description, path, theme, world } = Astro.props;
+// Pages with the same id share one scene: moving between them keeps it as it is.
+const worldId = `${world.kind === "hall" ? "hall" : `line-${world.year}`}-${lang}`;
 const href = (l: Lang) => new URL(`/${l}/${path}`, Astro.site).href;
 // Only the weights the site uses: each one is a full set of Japanese subsets to download.
 const FONTS =
@@ -21,7 +27,7 @@ const FONTS =
 ---
 
 <!doctype html>
-<html lang={lang}>
+<html lang={lang} data-world={worldId}>
 	<head>
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -39,8 +45,35 @@ const FONTS =
 		<link rel="canonical" href={href(lang)} />
 		{LANGS.map((l) => <link rel="alternate" hreflang={l} href={href(l)} />)}
 		<script is:inline>
+			// The world fades its own scenes: the router swaps pages at once, without the browser's view
+			// transition, which snapshots the full-screen canvas on every navigation (slow phones time out).
+			document.startViewTransition = undefined;
+		</script>
+		<ClientRouter fallback="swap" />
+		<script is:inline>
 			try {
 				if (localStorage.getItem("spoilers") === "shown") document.documentElement.dataset.spoilers = "shown";
+			} catch {}
+		</script>
+		<!--
+			Decide 3D or 2D once per visit, before the first paint: no flash of the 2D page, and the scene fades in
+			once its first frame is ready. Falling back if it stalls is LoadingTrain's watchdog.
+		-->
+		<script is:inline>
+			try {
+				const gl = document.createElement("canvas").getContext("webgl2");
+				if (gl && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+					const root = document.documentElement;
+					root.classList.add("has-3d", "scene-loading");
+					// overflow: hidden stops the wheel; keys and touch need their own guard until the scene is ready.
+					const keys = new Set(["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "]);
+					const block = (event) => {
+						if (!root.classList.contains("scene-loading")) return;
+						if (event.type === "touchmove" || keys.has(event.key)) event.preventDefault();
+					};
+					addEventListener("keydown", block);
+					addEventListener("touchmove", block, { passive: false });
+				}
 			} catch {}
 		</script>
 	</head>
@@ -64,16 +97,30 @@ const FONTS =
 				</nav>
 			</div>
 		</header>
+		<World client:only="react" transition:persist="world" id={worldId} scene={world} />
 		<slot />
 		<LoadingTrain lang={lang} />
 		<script>
-			for (const link of document.querySelectorAll<HTMLAnchorElement>("[data-lang]")) {
-				link.addEventListener("click", () => {
-					try {
-						localStorage.setItem("lang", link.dataset.lang ?? "");
-					} catch {}
-				});
-			}
+			const root = document.documentElement;
+			// The router swaps <html>'s attributes for the new page's: carry over what the visit decided.
+			document.addEventListener("astro:before-swap", (event) => {
+				const next = event.newDocument.documentElement;
+				if (root.dataset.spoilers) next.dataset.spoilers = root.dataset.spoilers;
+				if (!root.classList.contains("has-3d")) return;
+				next.classList.add("has-3d");
+				// Another scene: hidden until it has loaded, as on a first visit.
+				if (next.dataset.world !== root.dataset.world || root.classList.contains("scene-loading"))
+					next.classList.add("scene-loading");
+			});
+			document.addEventListener("astro:page-load", () => {
+				for (const link of document.querySelectorAll<HTMLAnchorElement>("[data-lang]")) {
+					link.addEventListener("click", () => {
+						try {
+							localStorage.setItem("lang", link.dataset.lang ?? "");
+						} catch {}
+					});
+				}
+			});
 		</script>
 	</body>
 </html>

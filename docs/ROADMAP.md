@@ -20,11 +20,12 @@ The owner wants the whole site's look and experience finished before any content
 
 0. **Loading on slow connections**: done. No more 2D fallback while bytes arrive, a progress train, assets halved ([specs/loading.md](specs/loading.md)). Next: measure on a real phone on a slow network.
 1. **One continuous journey** (hall → ride in the train → line → station, no page reloads, level crossings, window frame, horizon depth). Spec to review before shipping: [specs/one-world.md](specs/one-world.md).
+   One persistent world (no reloads between hall, line and entries): done. Next: boarding, the ride and the tunnel.
    **Hall** (`/{lang}/`): first version done (platform, dive into the valley, season shrines with anime props). Next: more life in the scene (lit train windows, lamps flicker, birds), real-phone performance.
 2. **Entry dialog redesign** to match the scene (it still uses the first visual pass).
 3. **Terminus:** a last stop recapping the year (top picks, stats from `meta.json`, closing words).
 4. **MDX components:** `<Moment>`, `<Gallery>`, `<Clip>`, `<Explain>`.
-5. **Performance on real phones:** measure, then add adaptive quality (fewer trees and grass, lower resolution, simpler far trees) if needed.
+5. **Performance on real phones:** far trees are cards, the line's terrain is culled by stretch, static decor is batched (phone viewport: hall 0.1–0.8 M triangles and 140–200 draw calls per frame, down from 4.6 M and 390; line 0.4–0.6 M and under 75). Next: test on the owner's phones; if still heavy, lower the resolution on phones.
 6. **Write the content** (including the hall's season lines in `src/years/2026/index.ts`, drafted by the agent; scores, criteria, FR/EN texts from each `notes.md`), once the experience is done.
 
 Backlog: line mini-map, outside camera shots on season transitions, ambient sound (off by default), reading mode toggle, import from the owner's MAL list.

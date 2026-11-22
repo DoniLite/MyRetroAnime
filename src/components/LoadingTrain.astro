@@ -24,40 +24,53 @@ const t = ui[Astro.props.lang];
 		</svg>
 	</div>
 	<p>
-		<span class="message" data-almost={t.loadingAlmost}>{t.loading}</span>
+		<span class="message" data-start={t.loading} data-almost={t.loadingAlmost}>{t.loading}</span>
 		<span class="percent"></span>
 	</p>
 </div>
 
 <script is:inline>
 	(() => {
+		// Runs once per visit (the router never re-runs it): every navigation brings its own bar, so look it up each time.
 		const root = document.documentElement;
-		const bar = document.querySelector(".loading-train");
-		if (!bar || !root.classList.contains("scene-loading")) return;
 		// Slow links (2G/3G, as in much of Africa): wait as long as anything arrives, give up only on silence.
 		const STALL = 45000; // no progress at all once the scene has started loading
 		const START = 90000; // before the first report: the scene's own code is still on its way
-		const format = new Intl.NumberFormat(root.lang, { style: "percent" });
-		const message = bar.querySelector(".message");
-		const percent = bar.querySelector(".percent");
 		let last = Date.now();
 		let started = false;
+		let watch;
+		const show = (p) => {
+			const bar = document.querySelector(".loading-train");
+			if (!bar) return;
+			const message = bar.querySelector(".message");
+			bar.style.setProperty("--p", String(p));
+			bar.setAttribute("aria-valuenow", String(Math.round(p * 100)));
+			bar.querySelector(".percent").textContent = new Intl.NumberFormat(root.lang, { style: "percent" }).format(p);
+			message.textContent = p >= 0.6 ? message.dataset.almost : message.dataset.start;
+		};
+		const run = () => {
+			clearInterval(watch);
+			last = Date.now();
+			watch = setInterval(() => {
+				if (!root.classList.contains("scene-loading")) return clearInterval(watch);
+				if (Date.now() - last > (started ? STALL : START)) {
+					clearInterval(watch);
+					root.classList.remove("has-3d", "scene-loading");
+				}
+			}, 1000);
+		};
 		addEventListener("scene:progress", (event) => {
 			last = Date.now();
 			started = true;
-			const p = event.detail;
-			bar.style.setProperty("--p", String(p));
-			bar.setAttribute("aria-valuenow", String(Math.round(p * 100)));
-			percent.textContent = format.format(p);
-			if (p >= 0.6) message.textContent = message.dataset.almost;
+			show(event.detail);
 		});
-		const watch = setInterval(() => {
-			if (!root.classList.contains("scene-loading")) return clearInterval(watch);
-			if (Date.now() - last > (started ? STALL : START)) {
-				clearInterval(watch);
-				root.classList.remove("has-3d", "scene-loading");
-			}
-		}, 1000);
+		// The world moved to another scene: its code is here already, its assets start over.
+		addEventListener("scene:start", () => {
+			started = true;
+			show(0);
+			run();
+		});
+		if (root.classList.contains("scene-loading")) run();
 	})();
 </script>
 
@@ -130,6 +143,22 @@ const t = ui[Astro.props.lang];
 	/* Out of 3D, the scene's canvas never shows (the watchdog fell back, or WebGL is missing). */
 	:global(:root:not(.has-3d) .scene-canvas) {
 		display: none;
+	}
+	/* The scene fades in once loaded, and hides at once when the world moves on to another scene. */
+	:global(.scene-canvas) {
+		transition: opacity 1.4s ease;
+	}
+	:global(:root.scene-loading .scene-canvas) {
+		opacity: 0;
+		transition: none;
+	}
+	/* No riding before the landscape is complete: scrolling stays locked until the scene has loaded. */
+	:global(:root.scene-loading) {
+		overflow: hidden;
+	}
+	:global(:root.has-3d) {
+		scroll-snap-type: y mandatory;
+		background: #0b0d18;
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.done,

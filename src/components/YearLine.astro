@@ -1,12 +1,11 @@
 ---
 import type { Anime } from "../lib/anime";
 import { type Lang, seasonNames, ui } from "../lib/i18n";
+import { lineSeasons } from "../lib/line";
 import { mediumPoster } from "../lib/poster";
-import { groupBySeason, SEASONS } from "../lib/seasons";
-import type { Stop, YearConfig } from "../years/types";
+import type { YearConfig } from "../years/types";
 import AnimeEntry from "./AnimeEntry.astro";
 import AnimeHeader from "./AnimeHeader.astro";
-import YearScene from "./YearScene";
 
 interface Props {
 	lang: Lang;
@@ -20,57 +19,14 @@ interface Props {
 const { lang, year, config, anime, open } = Astro.props;
 const t = ui[lang];
 const lineUrl = `/${lang}/${year}/`;
-const seasons = groupBySeason(
-	anime.map((a) => ({ ...a, season: a.meta.season })),
-);
+const seasons = lineSeasons(anime);
 
 const stationNumber = new Map(
 	seasons.flatMap(({ items }) => items).map((a, i) => [a.slug, i + 1]),
 );
-
-// The 3D scene and the HTML stops must stay in the same order: stop i = scroll screen i.
-const stops: Stop[] = [
-	{ kind: "intro", season: seasons[0]?.season ?? SEASONS[0] },
-	...seasons.flatMap(({ season, items }): Stop[] => [
-		{ kind: "season", season, label: seasonNames[lang][season] },
-		...items.map(
-			(a): Stop => ({
-				kind: "station",
-				season,
-				slug: a.slug,
-				title: a.info.title,
-				titleJapanese: a.info.titleJapanese,
-				image: a.info.image,
-			}),
-		),
-	]),
-];
 ---
 
-<!--
-	Decide 3D or 2D before the first paint (YearScene only falls back if loading fails): no flash of the 2D page,
-	and the landscape fades in behind the title once its first frame is ready.
--->
-<script is:inline>
-	try {
-		const gl = document.createElement("canvas").getContext("webgl2");
-		if (gl && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
-			const root = document.documentElement;
-			root.classList.add("has-3d", "scene-loading");
-			// overflow: hidden stops the wheel; keys and touch need their own guard until the scene is ready.
-			const keys = new Set(["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "]);
-			const block = (event) => {
-				if (!root.classList.contains("scene-loading")) return;
-				if (event.type === "touchmove" || keys.has(event.key)) event.preventDefault();
-			};
-			addEventListener("keydown", block);
-			addEventListener("touchmove", block, { passive: false });
-			// Falling back if the scene stalls is LoadingTrain's watchdog (in Base): it waits while bytes arrive.
-		}
-	} catch {}
-</script>
-<main class="line" data-line-url={lineUrl}>
-	<YearScene client:only="react" year={year} stops={stops} />
+<main class="line" data-line-url={lineUrl} data-title={`${config.title[lang]} · ${year} · MyRetroAnime`}>
 	<div class="window" aria-hidden="true"></div>
 
 	<section class="stop intro">
@@ -99,7 +55,7 @@ const stops: Stop[] = [
 				</section>
 				{items.map((a) => (
 					<section class="stop station-stop" id={`stop-${a.slug}`}>
-						<a href={`${lineUrl}${a.slug}/`} class="station" data-open={a.slug}>
+						<a href={`${lineUrl}${a.slug}/`} class="station">
 							{a.info.image && <img data-src={mediumPoster(a.info.image)} alt="" width="96" height="136" fetchpriority="low" />}
 							<div class="station-body">
 								<p class="eyebrow">
@@ -123,7 +79,7 @@ const stops: Stop[] = [
 	</form>
 	{
 		anime.map((a) => (
-			<div data-entry={a.slug} hidden={a.slug !== open}>
+			<div data-entry={a.slug} data-title={`${a.info.title} · ${year} · MyRetroAnime`} hidden={a.slug !== open}>
 				<AnimeEntry anime={a} lang={lang} />
 			</div>
 		))
@@ -131,11 +87,56 @@ const stops: Stop[] = [
 </dialog>
 
 <script>
-	const line = document.querySelector<HTMLElement>("[data-line-url]");
-	const dialog = document.querySelector<HTMLDialogElement>(".entry-dialog");
-	if (line && dialog) {
+	import { navigate } from "astro:transitions/client";
+
+	const lineOf = (doc: Document) => doc.querySelector<HTMLElement>("[data-line-url]")?.dataset.lineUrl;
+	let scroll = 0;
+	/** The entry this tab opened from the line: closing it goes Back instead of adding a step. */
+	let openedHere: string | undefined;
+
+	/**
+	 * Opening an entry is a navigation to its own URL, so Back closes it as on any page. But the line already
+	 * holds every entry: the router is handed this very page with the dialog switched, and never downloads it.
+	 */
+	document.addEventListener("astro:before-preparation", (event) => {
+		const lineUrl = lineOf(document);
+		if (!lineUrl || !event.to.pathname.startsWith(lineUrl)) return;
+		const slug = event.to.pathname.slice(lineUrl.length).replace(/\/$/, "");
+		const next = document.cloneNode(true) as Document;
+		const dialog = next.querySelector<HTMLDialogElement>(".entry-dialog");
+		const entries = [...next.querySelectorAll<HTMLElement>("[data-entry]")];
+		const entry = entries.find((e) => e.dataset.entry === slug);
+		if (!dialog || (slug && !entry)) return;
+		for (const e of entries) e.hidden = e !== entry;
+		dialog.toggleAttribute("open", Boolean(entry));
+		next.title = (entry ?? next.querySelector<HTMLElement>("[data-line-url]"))?.dataset.title ?? next.title;
+		// The language switch and the alternates follow the URL.
+		for (const link of next.querySelectorAll<HTMLAnchorElement | HTMLLinkElement>(
+			"a[data-lang], link[rel=canonical], link[rel=alternate]",
+		)) {
+			const url = new URL(link.href);
+			url.pathname = event.to.pathname.replace(/^\/[a-z]{2}\//, url.pathname.slice(0, 4));
+			link.href = url.href;
+		}
+		scroll = scrollY;
+		if (event.navigationType === "push" && entry) openedHere = event.to.pathname;
+		event.loader = async () => {
+			event.newDocument = next;
+		};
+	});
+	// The router scrolls a new page to the top: on the same line, the train stays where it was.
+	document.addEventListener("astro:after-swap", () => {
+		if (lineOf(document) && scroll) scrollTo({ top: scroll, behavior: "instant" });
+		scroll = 0;
+	});
+
+	document.addEventListener("astro:page-load", () => {
+		const line = document.querySelector<HTMLElement>("[data-line-url]");
+		const dialog = document.querySelector<HTMLDialogElement>(".entry-dialog");
+		if (!line || !dialog) return;
 		const lineUrl = line.dataset.lineUrl ?? "/";
 		const stops = [...line.querySelectorAll<HTMLElement>(".stop")];
+		const leave = new AbortController();
 
 		// The stop filling the screen is "active": in 3D mode only its card is shown.
 		// isIntersecting is true for any overlap, so the ratio decides: one stop at a time.
@@ -166,44 +167,24 @@ const stops: Stop[] = [
 			{ rootMargin: "100% 0px" },
 		);
 		for (const stop of stops) posters.observe(stop);
+		document.addEventListener(
+			"astro:before-swap",
+			() => {
+				leave.abort();
+				observer.disconnect();
+				posters.disconnect();
+			},
+			{ once: true },
+		);
 
-		// The language switch follows the URL, so switching languages keeps the open entry.
-		const syncLangLinks = () => {
-			for (const link of document.querySelectorAll<HTMLAnchorElement>("a[data-lang]")) {
-				link.pathname = location.pathname.replace(/^\/[a-z]{2}\//, `/${link.dataset.lang}/`);
-			}
-		};
-		const go = (url: string, entry: string | null, push: boolean) => {
-			history[push ? "pushState" : "replaceState"]({ entry, pushed: push }, "", url);
-			syncLangLinks();
-		};
-
-		// Opening an entry from the line adds a history step, so Back closes it.
-		const show = (slug: string, push = true) => {
-			for (const entry of dialog.querySelectorAll<HTMLElement>("[data-entry]")) {
-				entry.hidden = entry.dataset.entry !== slug;
-			}
-			if (!dialog.open) dialog.showModal();
-			dialog.scrollTop = 0;
-			go(`${lineUrl}${slug}/`, slug, push);
-		};
 		const scrollToStop = (slug: string) =>
 			document.getElementById(`stop-${slug}`)?.scrollIntoView({ behavior: "instant" });
 
-		for (const link of line.querySelectorAll<HTMLAnchorElement>("[data-open]")) {
-			link.addEventListener("click", (event) => {
-				event.preventDefault();
-				show(link.dataset.open ?? "");
-			});
-		}
 		dialog.addEventListener("close", () => {
+			if (location.pathname === lineUrl) return;
 			// Deferred: the ✕ button closes through a form submission, which would cancel a Back started now.
-			if (history.state?.entry && history.state.pushed) setTimeout(() => history.back());
-			else go(lineUrl, null, false);
-		});
-		addEventListener("popstate", () => {
-			if (!history.state?.entry && dialog.open) dialog.close();
-			syncLangLinks();
+			if (openedHere === location.pathname) setTimeout(() => history.back());
+			else navigate(lineUrl, { history: "replace" });
 		});
 		dialog.addEventListener("click", (event) => {
 			if (event.target === dialog) dialog.close(); // click on the backdrop
@@ -213,18 +194,20 @@ const stops: Stop[] = [
 		const season = location.hash.slice(1);
 		if (season && document.getElementById(`stop-${season}`)) {
 			scrollToStop(season);
-			window.addEventListener("line:3d", () => scrollToStop(season), { once: true });
+			addEventListener("line:3d", () => scrollToStop(season), { once: true, signal: leave.signal });
 		}
 
 		const initial = dialog.querySelector<HTMLElement>("[data-entry]:not([hidden])")?.dataset.entry;
 		if (dialog.hasAttribute("open") && initial) {
+			// Server-rendered open (no JS) becomes a modal.
 			dialog.removeAttribute("open");
 			scrollToStop(initial);
-			show(initial, false);
+			dialog.showModal();
+			dialog.scrollTop = 0;
 			// Switching to 3D changes every stop's height: put the train back at this station.
-			window.addEventListener("line:3d", () => scrollToStop(initial), { once: true });
+			addEventListener("line:3d", () => scrollToStop(initial), { once: true, signal: leave.signal });
 		}
-	}
+	});
 </script>
 
 <style>
@@ -364,19 +347,6 @@ const stops: Stop[] = [
 	}
 
 	/* 3D mode: one stop per screen, the landscape behind, only the active stop's card visible. */
-	:global(:root.has-3d) {
-		scroll-snap-type: y mandatory;
-	}
-	:global(.scene-canvas) {
-		transition: opacity 1.4s ease;
-	}
-	:global(:root.scene-loading .scene-canvas) {
-		opacity: 0;
-	}
-	/* No riding before the landscape is complete: scrolling stays locked until the scene has loaded. */
-	:global(:root.scene-loading) {
-		overflow: hidden;
-	}
 	/* While loading, the hint waits: LoadingTrain shows the progress. */
 	:global(:root.scene-loading) .hint {
 		visibility: hidden;

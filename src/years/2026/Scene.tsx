@@ -1,4 +1,4 @@
-import { Canvas, useFrame, useThree } from "@react-three/fiber";
+import { useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
 	AdditiveBlending,
@@ -73,9 +73,19 @@ function fovFor(aspect: number) {
 }
 
 export default function Scene({ stops, onReady, onFail }: SceneProps) {
+	const camera = useThree((state) => state.camera);
 	const [assetsLoaded, setAssetsLoaded] = useState(false);
 	const [fontsLoaded, setFontsLoaded] = useState(false);
-	const [canvasReady, setCanvasReady] = useState(false);
+
+	// The world's canvas may come from the hall: a passenger's seat, gazing out of the window.
+	useLayoutEffect(() => {
+		camera.position.set(0, CAMERA.y, CAMERA.z);
+		camera.rotation.set(CAMERA.tilt, 0, 0);
+		if (camera instanceof PerspectiveCamera) {
+			camera.far = 1000;
+			camera.updateProjectionMatrix();
+		}
+	}, [camera]);
 
 	// Every model and texture goes through three's default loading manager; it reports when the queue
 	// drains. Subscribed before the canvas renders its children, so no load can finish unseen.
@@ -110,29 +120,12 @@ export default function Scene({ stops, onReady, onFail }: SceneProps) {
 	}, [stops]);
 
 	useEffect(() => {
-		if (!assetsLoaded || !fontsLoaded || !canvasReady) return;
+		if (!assetsLoaded || !fontsLoaded) return;
 		// Two frames: the first uploads the new textures and compiles shaders, the second is what is seen.
 		requestAnimationFrame(() => requestAnimationFrame(() => onReady?.()));
-	}, [assetsLoaded, fontsLoaded, canvasReady, onReady]);
+	}, [assetsLoaded, fontsLoaded, onReady]);
 
-	return (
-		<Canvas
-			dpr={[1, 1.5]}
-			camera={{
-				fov: CAMERA.fov,
-				position: [0, CAMERA.y, CAMERA.z],
-				rotation: [CAMERA.tilt, 0, 0],
-				near: 0.1,
-				far: 1000,
-			}}
-			style={{ position: "fixed", inset: 0, zIndex: 0, pointerEvents: "none" }}
-			className="scene-canvas"
-			onCreated={() => setCanvasReady(true)}
-			aria-hidden
-		>
-			<Line stops={stops} />
-		</Canvas>
-	);
+	return <Line stops={stops} />;
 }
 
 function Line({ stops }: SceneProps) {
@@ -355,7 +348,7 @@ function Terrain({
 	palette: Palette;
 	shared: Shared;
 }) {
-	const geometry = useMemo(() => buildTerrain(stops, length), [stops, length]);
+	const chunks = useMemo(() => buildTerrain(stops, length), [stops, length]);
 	const material = useShader({
 		vertexShader: glsl.terrainVertex,
 		fragmentShader: glsl.terrainFragment,
@@ -376,7 +369,13 @@ function Terrain({
 			uFogDensity: shared.uFogDensity,
 		},
 	});
-	return <mesh geometry={geometry} material={material} />;
+	return (
+		<>
+			{chunks.map((geometry) => (
+				<mesh key={geometry.uuid} geometry={geometry} material={material} />
+			))}
+		</>
+	);
 }
 
 /** Ballast from the platform edge right up under the window, so a tall phone view never runs out of ground. */

@@ -1,5 +1,4 @@
 ---
-import HallScene from "../../components/hall/HallScene";
 import Base from "../../layouts/Base.astro";
 import { getAnimeOfYear } from "../../lib/anime";
 import { LANGS, type Lang, seasonNames, ui } from "../../lib/i18n";
@@ -61,21 +60,7 @@ const tiles = (text: string, width: number) => [
 ];
 ---
 
-<Base lang={lang} title="MyRetroAnime" description={t.siteTagline} path="">
-	<script is:inline>
-		try {
-			if (
-				document.createElement("canvas").getContext("webgl2") &&
-				!matchMedia("(prefers-reduced-motion: reduce)").matches
-			) {
-				const root = document.documentElement;
-				// Falling back if the scene stalls is LoadingTrain's watchdog (in Base): it waits while bytes arrive.
-				root.classList.add("has-3d", "scene-loading");
-			}
-		} catch {}
-	</script>
-	<HallScene client:only="react" seasons={seasons} lineUrl={lineUrl} />
-
+<Base lang={lang} title="MyRetroAnime" description={t.siteTagline} path="" world={{ kind: "hall", seasons, lineUrl }}>
 	<main class="hall">
 		<section class="screen platform">
 		<header class="hero">
@@ -175,6 +160,8 @@ const tiles = (text: string, width: number) => [
 </Base>
 
 <script>
+	import { navigate } from "astro:transitions/client";
+
 	const root = document.documentElement;
 	const CHARSET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789·";
 
@@ -198,6 +185,12 @@ const tiles = (text: string, width: number) => [
 		};
 		requestAnimationFrame(step);
 	};
+	document.addEventListener("astro:page-load", () => {
+		if (!document.querySelector(".hall")) return;
+		const leave = new AbortController();
+		const { signal } = leave;
+		document.addEventListener("astro:before-swap", () => leave.abort(), { once: true });
+
 	if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
 		// Wait for the scene to fade in, so the board comes alive in front of it.
 		if (root.classList.contains("scene-loading")) {
@@ -213,9 +206,14 @@ const tiles = (text: string, width: number) => [
 	const depart = (url: string) => {
 		root.classList.add("departing");
 		dispatchEvent(new Event("hall:depart"));
-		setTimeout(() => {
-			location.href = url;
-		}, 1800);
+		// An anime opens over its line, one history step each: Back closes the entry, then returns here.
+		const line = new URL(url, location.href).pathname.match(/^\/[a-z]{2}\/\d+\//)?.[0];
+		const go = () =>
+			line && new URL(url, location.href).pathname !== line
+				? navigate(line).then(() => navigate(url))
+				: navigate(url);
+		const leaving = setTimeout(go, 1800);
+		signal.addEventListener("abort", () => clearTimeout(leaving));
 	};
 	for (const link of document.querySelectorAll<HTMLAnchorElement>("[data-depart]")) {
 		link.addEventListener("click", (event) => {
@@ -225,11 +223,13 @@ const tiles = (text: string, width: number) => [
 		});
 	}
 	// The groves and their props in the scene.
-	addEventListener("hall:go", (event) => depart((event as CustomEvent<string>).detail));
+	addEventListener("hall:go", (event) => depart((event as CustomEvent<string>).detail), { signal });
 	// Hovering a grove or an anime in the scene.
 	// A small tag names it (with its poster for an anime), centred low in the view.
 	const tags = [...document.querySelectorAll<HTMLElement>(".hover-tag")];
-	addEventListener("hall:hover", (event) => {
+	addEventListener(
+		"hall:hover",
+		(event) => {
 		const detail = (event as CustomEvent<{ label: string; image?: string | null } | null>).detail;
 		for (const tag of tags) {
 			tag.classList.toggle("shown", Boolean(detail));
@@ -240,7 +240,9 @@ const tiles = (text: string, width: number) => [
 			if (detail?.image) preview.src = detail.image;
 			preview.hidden = !detail?.image;
 		}
-	});
+		},
+		{ signal },
+	);
 	// Panels slide in from their side as their stop comes into view.
 	const reveal = new IntersectionObserver(
 		(entries) => {
@@ -249,6 +251,8 @@ const tiles = (text: string, width: number) => [
 		{ threshold: 0.55 },
 	);
 	for (const valley of document.querySelectorAll(".valley")) reveal.observe(valley);
+	signal.addEventListener("abort", () => reveal.disconnect());
+	});
 </script>
 
 <style>
@@ -491,12 +495,6 @@ const tiles = (text: string, width: number) => [
 	}
 
 	/* Over the 3D hall: two screens, the platform then the clearing, with the scene behind both. */
-	:global(:root.has-3d) {
-		scroll-snap-type: y mandatory;
-	}
-	:global(:root.scene-loading) {
-		overflow: hidden;
-	}
 	:global(.has-3d) .hall {
 		position: relative;
 		z-index: 2;
@@ -664,21 +662,11 @@ const tiles = (text: string, width: number) => [
 		background: linear-gradient(rgb(21 23 31 / 0.92), rgb(12 13 18 / 0.92));
 		backdrop-filter: blur(6px);
 	}
-	:global(.scene-canvas) {
-		transition: opacity 1.4s ease;
-	}
-	:global(:root.scene-loading .scene-canvas),
 	:global(:root.scene-loading) .board {
 		opacity: 0;
 	}
 	.board {
 		transition: opacity 1s ease;
-	}
-	:global(:root:not(.has-3d) .scene-canvas) {
-		display: none;
-	}
-	:global(:root.has-3d) {
-		background: #0b0d18;
 	}
 	:global(:root.departing) .hall {
 		opacity: 0;

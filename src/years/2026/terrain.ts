@@ -1,4 +1,11 @@
-import { BufferAttribute, BufferGeometry, Color, Vector3 } from "three";
+import {
+	Box3,
+	BufferAttribute,
+	BufferGeometry,
+	Color,
+	Sphere,
+	Vector3,
+} from "three";
 import type { Season } from "../../lib/seasons";
 import type { Stop } from "../types";
 import { PALETTES } from "./palette";
@@ -192,8 +199,39 @@ export function buildTerrain(stops: Stop[], length: number) {
 	geometry.setAttribute("aSnowLine", new BufferAttribute(snow, 1));
 	geometry.setIndex(new BufferAttribute(index, 1));
 	geometry.computeVertexNormals();
-	return geometry;
+
+	// Cut into stretches of 240 m along the line, so only those in view are drawn. They share the vertices
+	// (uploaded once, and normals computed across the cuts: no seams); each has its own triangles and bounds.
+	const stretch = 80;
+	const chunks: BufferGeometry[] = [];
+	for (let from = 0; from < columns; from += stretch) {
+		const to = Math.min(columns, from + stretch);
+		const part = new Uint32Array((to - from) * rows * 6);
+		let n = 0;
+		for (let row = 0; row < rows; row++) {
+			const start = (row * columns + from) * 6;
+			part.set(index.subarray(start, start + (to - from) * 6), n);
+			n += (to - from) * 6;
+		}
+		const chunk = new BufferGeometry();
+		for (const [name, attribute] of Object.entries(geometry.attributes))
+			chunk.setAttribute(name, attribute);
+		chunk.setIndex(new BufferAttribute(part, 1));
+		const box = new Box3();
+		for (const v of part)
+			box.expandByPoint(
+				a3.fromBufferAttribute(
+					geometry.attributes.position as BufferAttribute,
+					v,
+				),
+			);
+		chunk.boundingBox = box;
+		chunk.boundingSphere = box.getBoundingSphere(new Sphere());
+		chunks.push(chunk);
+	}
+	return chunks;
 }
+const a3 = new Vector3();
 
 /** Deterministic random numbers, so the forest is the same on every visit. */
 export function random(seed: number) {

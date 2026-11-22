@@ -8,12 +8,15 @@
 </span>
 
 <script>
-	for (const cover of document.querySelectorAll<HTMLButtonElement>(".spoiler .cover")) {
-		cover.addEventListener("click", () => {
-			cover.setAttribute("aria-expanded", "true");
-			cover.parentElement?.setAttribute("data-revealed", "");
-		});
-	}
+	// Every page the router brings in has its own.
+	document.addEventListener("astro:page-load", () => {
+		for (const cover of document.querySelectorAll<HTMLButtonElement>(".spoiler .cover")) {
+			cover.addEventListener("click", () => {
+				cover.setAttribute("aria-expanded", "true");
+				cover.parentElement?.setAttribute("data-revealed", "");
+			});
+		}
+	});
 </script>
 
 <style>

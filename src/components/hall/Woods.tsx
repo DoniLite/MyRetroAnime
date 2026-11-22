@@ -1,28 +1,17 @@
 import { useThree } from "@react-three/fiber";
 import { useEffect, useMemo, useState } from "react";
 import {
-	Box3,
 	Color,
-	DirectionalLight,
-	DoubleSide,
-	HemisphereLight,
-	InstancedMesh,
-	LinearMipmapLinearFilter,
+	DefaultLoadingManager,
+	type InstancedMesh,
 	Matrix4,
-	Mesh,
-	MeshBasicMaterial,
 	type MeshStandardMaterial,
-	OrthographicCamera,
-	PlaneGeometry,
 	Quaternion,
-	Scene,
 	Vector3,
-	type WebGLRenderer,
-	WebGLRenderTarget,
 } from "three";
-import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { fbm } from "../../years/2026/terrain";
 import { barkMaterial, leafMaterial } from "../../years/2026/Vegetation";
+import { plantCards, texturesLoaded, treeCard, treeParts } from "../cards";
 import { gltfLoader } from "../loading";
 import {
 	cameraStage,
@@ -36,81 +25,12 @@ import {
 import { random } from "./shared";
 
 /**
- * The forest that clothes every slope of the valley, far from the camera. Thousands of detailed trees (8k
- * triangles each) would not hold on a phone, so the hall photographs the line's own pine once, with its
- * textures and under the hall's light, and plants that picture on two crossed cards: the far woods look
- * like the near ones at four triangles a tree.
+ * The forest that clothes every slope of the valley, far from the camera: thousands of the line's own pine,
+ * as cards (components/cards.ts), so the far woods look like the near ones at four triangles a tree.
  */
 
 const PINE = "pine_1";
 const PINE_TINT = "#4f6f4a";
-/** The hall's lights, repeated in the photo booth so the picture is lit like the trees around it. */
-const LIGHTS = () => {
-	const sun = new DirectionalLight("#ffc9a0", 0.7);
-	sun.position.set(-30, 25, -60);
-	return [new HemisphereLight("#7f8fc4", "#20243a", 0.9), sun];
-};
-
-const loaded = (materials: MeshStandardMaterial[]) =>
-	new Promise<void>((resolve) => {
-		const wait = () =>
-			materials.every(
-				(m) => m.map?.image && (!m.normalMap || m.normalMap.image),
-			)
-				? resolve()
-				: requestAnimationFrame(wait);
-		wait();
-	});
-
-/** The pine seen from the front, on a transparent card, and the card's size in world units. */
-function photograph(renderer: WebGLRenderer, parts: Mesh[]) {
-	const booth = new Scene();
-	booth.add(...LIGHTS(), ...parts);
-	const box = new Box3().setFromObject(booth);
-	const half = Math.max(-box.min.x, box.max.x, -box.min.z, box.max.z);
-	const height = box.max.y - box.min.y;
-	const camera = new OrthographicCamera(
-		-half,
-		half,
-		box.max.y,
-		box.min.y,
-		0.1,
-		200,
-	);
-	camera.position.set(0, 0, 100);
-	const target = new WebGLRenderTarget(
-		256,
-		Math.round((256 * height) / (2 * half)),
-	);
-	target.texture.generateMipmaps = true;
-	target.texture.minFilter = LinearMipmapLinearFilter;
-	const previous = renderer.getRenderTarget();
-	const clear = renderer.getClearColor(new Color());
-	const alpha = renderer.getClearAlpha();
-	// Cleared to the foliage's own dark green, so the softened edges of far cards never turn black.
-	renderer.setClearColor(new Color(PINE_TINT).multiplyScalar(0.25), 0);
-	renderer.setRenderTarget(target);
-	renderer.clear();
-	renderer.render(booth, camera);
-	renderer.setRenderTarget(previous);
-	renderer.setClearColor(clear, alpha);
-	return {
-		texture: target.texture,
-		target,
-		width: 2 * half,
-		height,
-		bottom: box.min.y,
-	};
-}
-
-function crossedCards(width: number, height: number, bottom: number) {
-	const card = new PlaneGeometry(width, height).translate(
-		0,
-		bottom + height / 2,
-		0,
-	);
-	return mergeGeometries([card, card.clone().rotateY(Math.PI / 2)]);
-}
 
 /** Item counts of each season: their avenues stay open. */
 export function Woods({ counts }: { counts: number[] }) {
@@ -172,52 +92,30 @@ export function Woods({ counts }: { counts: number[] }) {
 
 	useEffect(() => {
 		let cancelled = false;
-		let built: { mesh: InstancedMesh; dispose: () => void } | undefined;
 		// load() rather than loadAsync(): the scene stays in its loading state until the pine is planted.
 		gltfLoader().load("/models/2026/trees.glb", async (gltf) => {
+			DefaultLoadingManager.itemStart("woods cards");
 			gltf.scene.updateMatrixWorld(true);
-			const materials = [barkMaterial("pine"), leafMaterial("pine", PINE_TINT)];
-			const parts = (["branches", "leaves"] as const).flatMap((part, i) => {
-				const node = gltf.scene.getObjectByName(`${PINE}_${part}`);
-				if (!(node instanceof Mesh)) return [];
-				const mesh = new Mesh(node.geometry, materials[i]);
-				mesh.applyMatrix4(node.matrixWorld);
-				return [mesh];
-			});
-			await loaded(materials);
-			if (cancelled) return;
-			const photo = photograph(renderer, parts);
-			const material = new MeshBasicMaterial({
-				map: photo.texture,
-				alphaTest: 0.45,
-				side: DoubleSide,
-			});
-			const mesh = new InstancedMesh(
-				crossedCards(photo.width, photo.height, photo.bottom),
-				material,
-				spots.length,
+			const parts: [string, MeshStandardMaterial][] = [
+				["branches", barkMaterial("pine")],
+				["leaves", leafMaterial("pine", PINE_TINT)],
+			];
+			await texturesLoaded(parts.map(([, material]) => material));
+			if (cancelled) return DefaultLoadingManager.itemEnd("woods cards");
+			const mesh = plantCards(
+				treeCard(renderer, treeParts(gltf.scene, PINE, parts)),
+				spots,
 			);
 			const shade = random(43);
 			const tint = new Color();
-			spots.forEach((spot, i) => {
-				mesh.setMatrixAt(i, spot);
+			spots.forEach((_, i) => {
 				mesh.setColorAt(i, tint.setScalar(0.8 + shade() * 0.25));
 			});
-			mesh.computeBoundingSphere();
-			built = {
-				mesh,
-				dispose: () => {
-					mesh.geometry.dispose();
-					material.dispose();
-					photo.target.dispose();
-					mesh.dispose();
-				},
-			};
 			setMesh(mesh);
+			DefaultLoadingManager.itemEnd("woods cards");
 		});
 		return () => {
 			cancelled = true;
-			built?.dispose();
 		};
 	}, [renderer, spots]);
 	return mesh ? <primitive object={mesh} /> : null;

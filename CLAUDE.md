@@ -16,6 +16,8 @@ A yearly, immersive retrospective of the anime the owner watched (one **giga sea
 
 - `bun run build` runs `astro check`, which needs TypeScript 6 (not 7).
 - 3D assets are generated: edit the sources in `assets/`, run `bun run assets`, commit both. The served copies in `public/` are WebP textures and meshopt-compressed models; load models with `gltfLoader()` from `src/components/loading.ts`, never a bare `GLTFLoader`.
+- One persistent world: pages swap through Astro's `ClientRouter`, and the 3D scenes render inside `World.tsx`'s single canvas, chosen by the page's `world` prop on `Base`. Page scripts run once per visit: put DOM work in `astro:page-load` handlers that clean up on `astro:before-swap`.
+- Phones hold well under a million triangles per frame: far trees are cards (`src/components/cards.ts`), static decor goes in `<Batched>`. Check a phone viewport's `renderer.info` when adding to a scene.
 - Slow connections matter (much of the audience is in Africa): never add a fixed loading timeout; scenes report progress with `reportProgress()` and `LoadingTrain` decides.
 - Biome cannot see `.astro` templates: unused-import rules are off for them; `jikan.json` caches are excluded from formatting.
 - R3F copies JSX `uniforms`: shader materials are built by hand (`useShader` in `Scene.tsx`) so per-frame uniform updates reach the GPU.
